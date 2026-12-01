@@ -1,0 +1,18 @@
+
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to WyreStorm Matrix",
+        "description": "Enter the network address of your WyreStorm MX-0404-HDBT-H2A-KIT.",
+        "data": {
+          "host": "IP Address",
+          "name": "Device Name"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This WyreStorm matrix is already configured."
+    }
+  }
+}
