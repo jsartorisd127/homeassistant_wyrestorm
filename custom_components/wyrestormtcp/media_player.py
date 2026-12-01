@@ -1,143 +1,164 @@
-import logging
+
+"""Media player entities for the WyreStorm HDMI Matrix."""
+
 import asyncio
-import voluptuous as vol
+import logging
 
 from homeassistant.components.media_player import (
-    PLATFORM_SCHEMA,
     MediaPlayerEntity,
+    MediaPlayerEntityFeature,
 )
-from homeassistant.components.media_player.const import (
-    SUPPORT_SELECT_SOURCE,
-    SUPPORT_TURN_OFF,
-    SUPPORT_TURN_ON,
-)
-from homeassistant.const import CONF_HOST, CONF_NAME, STATE_OFF, STATE_ON
-import homeassistant.helpers.config_validation as cv
+from homeassistant.components.media_player.const import MediaPlayerState
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_NAME
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-DEFAULT_NAME = "WyreStorm Matrix"
+SOURCE_MAP = {
+    "Input 1": "hdmiin1",
+    "Input 2": "hdmiin2",
+    "Input 3": "hdmiin3",
+    "Input 4": "hdmiin4",
+}
 
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
-    {
-        vol.Required(CONF_HOST): cv.string,
-        vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
-    }
-)
 
-async def async_setup_platform(hass, config, async_add_entities, discovery_info=None):
-    """Set up the WyreStorm platform dynamically creating 4 Zone entities."""
-    host = config.get(CONF_HOST)
-    base_name = config.get(CONF_NAME)
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the four WyreStorm output entities."""
 
-    # Automatically map out 4 separate media player entities for the 4 Outputs
-    entities = []
-    for zone_id in range(1, 5):
-        entities.append(WyreStormOutputZone(host, base_name, zone_id))
-        
-    async_add_entities(entities, True)
+    host = entry.data[CONF_HOST]
+    base_name = entry.data[CONF_NAME]
+
+    async_add_entities(
+        [
+            WyreStormOutputZone(host, base_name, zone_id, entry)
+            for zone_id in range(1, 5)
+        ]
+    )
 
 
 class WyreStormOutputZone(MediaPlayerEntity):
-    """Representation of an isolated output zone on the WyreStorm Matrix."""
+    """Representation of one WyreStorm matrix output."""
 
-    def __init__(self, host, base_name, zone_id):
-        """Initialize the single zone handler."""
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        host: str,
+        base_name: str,
+        zone_id: int,
+        entry: ConfigEntry,
+    ) -> None:
+        """Initialize an output zone."""
+
         self._host = host
         self._base_name = base_name
         self._zone_id = zone_id
-        self._state = STATE_ON  # Typically matrices stay physically powered on
+        self._entry = entry
         self._current_source = None
-        
-        # Human-friendly source maps exposed to UI dropdown selects
-        self._source_map = {
-            "Input 1": "hdmiin1",
-            "Input 2": "hdmiin2",
-            "Input 3": "hdmiin3",
-            "Input 4": "hdmiin4",
-        }
+
+        self._attr_unique_id = (
+            f"{entry.entry_id}_zone_{zone_id}"
+        )
+        self._attr_name = f"Zone {zone_id}"
+        self._attr_supported_features = (
+            MediaPlayerEntityFeature.SELECT_SOURCE
+        )
 
     @property
-    def name(self):
-        """Return distinct zone names like 'WyreStorm Matrix Zone 1'."""
-        return f"{self._base_name} Zone {self._zone_id}"
+    def device_info(self) -> DeviceInfo:
+        """Return information about the physical matrix."""
+
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._entry.entry_id)},
+            name=self._base_name,
+            manufacturer="WyreStorm",
+            model="MX-0404-HDBT-H2A-KIT",
+            configuration_url=f"http://{self._host}",
+        )
 
     @property
-    def unique_id(self):
-        """Unique ID to allow configuration modifications inside the HA UI."""
-        return f"wyrestorm_{self._host.replace('.', '_')}_zone_{self._zone_id}"
+    def state(self) -> MediaPlayerState:
+        """The matrix is assumed to remain powered on."""
+
+        return MediaPlayerState.ON
 
     @property
-    def state(self):
-        """Return running capability state tracker."""
-        return self._state
+    def source(self) -> str | None:
+        """Return the last successfully transmitted source."""
 
-    @property
-    def supported_features(self):
-        """Flag input distribution control permissions."""
-        return SUPPORT_SELECT_SOURCE | SUPPORT_TURN_ON | SUPPORT_TURN_OFF
-
-    @property
-    def source(self):
-        """Return the current active input source parsing identifier string."""
         return self._current_source
 
     @property
-    def source_list(self):
-        """List of available input source tags."""
-        return list(self._source_map.keys())
+    def source_list(self) -> list[str]:
+        """Return available HDMI inputs."""
 
-    async def async_update(self):
-        """Query the matrix to find out what source this specific zone is viewing."""
-        # Query format syntax: GET status system parameters or read matrix state
-        # For WyreStorm H2A, reading current state can be polled or left to optimistic state
-        pass
+        return list(SOURCE_MAP)
 
-    async def async_turn_on(self):
-        """optimistic tracking wrapper state handling."""
-        self._state = STATE_ON
+    async def async_select_source(self, source: str) -> None:
+        """Route an HDMI input to this output."""
 
-    async def async_turn_off(self):
-        """optimistic tracking wrapper state handling."""
-        self._state = STATE_OFF
-
-    async def async_select_source(self, source):
-        """Route chosen hardware inputs to this Zone's corresponding Output slot."""
-        if source not in self._source_map:
-            _LOGGER.error("Selected source %s is not valid", source)
+        if source not in SOURCE_MAP:
+            _LOGGER.error("Invalid WyreStorm source: %s", source)
             return
 
-        input_cmd = self._source_map[source]
-        
-        # WyreStorm syntax: SET SW hdmiin<X> hdbtout<Y> (or hdmiout depending on topology)
-        # We target both video paths or base out output ID parameters
-        command = f"SET SW {input_cmd} hdbtout{self._zone_id}"
-        
-        success = await self._send_telnet_command(command)
-        if success:
-            self._current_source = source
+        input_command = SOURCE_MAP[source]
 
-    async def _send_telnet_command(self, command):
-        """Raw thread-safe Telnet wrapper communicating on TCP 23."""
+        # Preserve the original command format from this integration.
+        command = (
+            f"SET SW {input_command} hdbtout{self._zone_id}"
+        )
+
+        success = await self._async_send_command(command)
+
+        if success:
+            # This is optimistic state until hardware polling is implemented.
+            self._current_source = source
+            self.async_write_ha_state()
+
+    async def _async_send_command(self, command: str) -> bool:
+        """Send a command to the matrix over TCP port 23."""
+
+        writer = None
+
         try:
-            # Enforce short execution connection cutoffs to protect HA Loop
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self._host, 23), timeout=2.5
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(self._host, 23),
+                timeout=2.5,
             )
-            
-            # Format requires exact Carriage Return + Line Feed execution frame sequence
-            payload = f"{command}\r\n"
-            writer.write(payload.encode("ascii"))
-            await writer.drain()
-            
-            # Read confirmation feedback buffer frame response
-            response = await reader.read(128)
-            _LOGGER.debug("WyreStorm Matrix response: %s", response.decode().strip())
-            
-            writer.close()
-            await writer.wait_closed()
+
+            writer.write(f"{command}\r\n".encode("ascii"))
+            await asyncio.wait_for(writer.drain(), timeout=2.5)
+
+            _LOGGER.debug(
+                "Sent WyreStorm command to %s: %s",
+                self._host,
+                command,
+            )
+
             return True
-            
-        except Exception as err:
-            _LOGGER.error("Telnet connection error on WyreStorm %s: %s", self._host, err)
+
+        except (OSError, asyncio.TimeoutError) as err:
+            _LOGGER.error(
+                "Unable to send WyreStorm command to %s: %s",
+                self._host,
+                err,
+            )
             return False
+
+        finally:
+            if writer is not None:
+                writer.close()
+
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
