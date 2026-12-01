@@ -1,14 +1,14 @@
+
 {
   "domain": "wyrestormtcp",
-  "name": "WyreStormTCP",
+  "name": "WyreStorm HDMI Matrix",
   "codeowners": [
     "@jsartorisd127"
   ],
-  "documentation": "",
+  "config_flow": true,
+  "documentation": "https://github.com/jsartorisd127/homeassistant_wyrestorm",
+  "issue_tracker": "https://github.com/jsartorisd127/homeassistant_wyrestorm/issues",
   "iot_class": "local_polling",
-  "loggers": [],
   "requirements": [],
-  "integration_type": "device",
-  "version": "0.1.0",
-  "config_flow": true
+  "version": "0.2.0"
 }
