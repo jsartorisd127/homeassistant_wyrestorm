@@ -23,6 +23,7 @@ class WyreStormClient:
         self.writer: asyncio.StreamWriter | None = None
         self._reader_task: asyncio.Task | None = None
         self._messages: asyncio.Queue[str] = asyncio.Queue()
+        self._first_data_received = asyncio.Event()
         self._command_lock = asyncio.Lock()
         self._closed = False
 
@@ -39,12 +40,25 @@ class WyreStormClient:
         await self._disconnect()
         self._closed = False
 
+        self._first_data_received.clear()
         self.reader, self.writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, PORT),
             timeout=5,
         )
         _LOGGER.info("Connected to WyreStorm at %s:%s", self.host, PORT)
         self._reader_task = asyncio.create_task(self._async_read_loop())
+
+        # The matrix sends a welcome banner immediately after accepting a
+        # connection. Wait for that first data before issuing commands; sending
+        # during startup can cause the first command to be ignored.
+        try:
+            await asyncio.wait_for(self._first_data_received.wait(), timeout=2)
+            _LOGGER.debug("WyreStorm connection greeting received")
+        except asyncio.TimeoutError:
+            _LOGGER.warning(
+                "No WyreStorm welcome data received within 2 seconds; "
+                "continuing with command"
+            )
 
     async def _async_read_loop(self) -> None:
         """Read response data in chunks and split on CR, LF, or CRLF.
@@ -61,6 +75,7 @@ class WyreStormClient:
                 if not chunk:
                     raise ConnectionError("WyreStorm closed the TCP connection")
 
+                self._first_data_received.set()
                 _LOGGER.debug("WyreStorm RX raw: %r (hex=%s)", chunk, chunk.hex(" "))
                 buffer.extend(chunk)
 
