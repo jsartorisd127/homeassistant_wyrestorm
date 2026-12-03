@@ -14,6 +14,7 @@ from homeassistant.const import CONF_HOST, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import WyreStormCoordinator
@@ -46,7 +47,7 @@ async def async_setup_entry(
     )
 
 
-class WyreStormOutputZone(MediaPlayerEntity):
+class WyreStormOutputZone(CoordinatorEntity[WyreStormCoordinator], MediaPlayerEntity):
     """Representation of one WyreStorm matrix output."""
 
     _attr_should_poll = False
@@ -61,7 +62,7 @@ class WyreStormOutputZone(MediaPlayerEntity):
         entry: ConfigEntry,
     ) -> None:
         """Initialize an output zone."""
-        self.coordinator = coordinator
+        super().__init__(coordinator)
         self._host = host
         self._base_name = base_name
         self._output = output
