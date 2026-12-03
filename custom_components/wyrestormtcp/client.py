@@ -146,12 +146,12 @@ class WyreStormClient:
                 pass
 
     async def _async_send(self, command: str) -> None:
-        """Send one ASCII command terminated by CR (0x0D)."""
+        """Send one ASCII command terminated by CRLF (0x0D 0x0A)."""
         await self.async_connect()
         assert self.writer is not None
 
         _LOGGER.debug("WyreStorm TX: %s", command)
-        self.writer.write(command.encode("ascii") + b"\r")
+        self.writer.write(command.encode("ascii") + b"\r\n")
         await self.writer.drain()
 
     @staticmethod
