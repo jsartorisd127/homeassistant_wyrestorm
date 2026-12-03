@@ -68,7 +68,7 @@ class WyreStormClient:
                 # terminator. Keep any incomplete trailing line for next read.
                 while True:
                     positions = [
-                        pos for pos in (buffer.find(b"\\r"), buffer.find(b"\\n"))
+                        pos for pos in (buffer.find(b"\r"), buffer.find(b"\n"))
                         if pos >= 0
                     ]
                     if not positions:
@@ -77,7 +77,7 @@ class WyreStormClient:
                     raw_line = bytes(buffer[:split_at])
                     delimiter = buffer[split_at]
                     del buffer[: split_at + 1]
-                    if delimiter == 13 and buffer[:1] == b"\\n":
+                    if delimiter == 13 and buffer[:1] == b"\n":
                         del buffer[:1]
 
                     line = raw_line.decode("ascii", errors="replace").strip()
