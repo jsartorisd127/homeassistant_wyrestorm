@@ -1,4 +1,3 @@
-
 """TCP client for the WyreStorm MX-0404-HDBT-H2A-KIT."""
 
 from __future__ import annotations
@@ -11,12 +10,14 @@ _LOGGER = logging.getLogger(__name__)
 PORT = 23
 INPUTS = range(1, 5)
 OUTPUTS = range(1, 5)
+RESPONSE_TIMEOUT = 5
 
 
 class WyreStormClient:
-    """Persistent TCP connection to a WyreStorm matrix."""
+    """Persistent, serialized TCP connection to a WyreStorm matrix."""
 
     def __init__(self, host: str) -> None:
+        """Initialize the client."""
         self.host = host
         self.reader: asyncio.StreamReader | None = None
         self.writer: asyncio.StreamWriter | None = None
@@ -26,155 +27,164 @@ class WyreStormClient:
         self._closed = False
 
     async def async_connect(self) -> None:
-        """Open the persistent TCP connection."""
-        if self.writer and not self.writer.is_closing():
+        """Open or restore the persistent TCP connection."""
+        if (
+            self.writer is not None
+            and not self.writer.is_closing()
+            and self._reader_task is not None
+            and not self._reader_task.done()
+        ):
             return
 
+        await self._disconnect()
         self._closed = False
 
         self.reader, self.writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, PORT),
             timeout=5,
         )
-
         _LOGGER.info("Connected to WyreStorm at %s:%s", self.host, PORT)
-
-        self._reader_task = asyncio.create_task(
-            self._async_read_loop()
-        )
+        self._reader_task = asyncio.create_task(self._async_read_loop())
 
     async def _async_read_loop(self) -> None:
-        """Continuously read CR-terminated device responses."""
+        """Read CR-terminated response lines continuously."""
+        reader = self.reader
         try:
-            while not self._closed and self.reader:
-                data = await self.reader.readuntil(b"\r")
-
-                line = data.decode(
-                    "ascii", errors="replace"
-                ).strip()
-
-                if not line:
-                    continue
-
-                _LOGGER.debug("WyreStorm RX: %s", line)
-
-                await self._messages.put(line)
-
+            while not self._closed and reader is not None:
+                data = await reader.readuntil(b"\\r")
+                line = data.decode("ascii", errors="replace").strip()
+                if line:
+                    _LOGGER.debug("WyreStorm RX: %s", line)
+                    await self._messages.put(line)
         except asyncio.CancelledError:
             raise
-
-        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        except (asyncio.IncompleteReadError, ConnectionError, OSError) as err:
             if not self._closed:
-                _LOGGER.warning("WyreStorm connection lost")
-
+                _LOGGER.warning("WyreStorm connection lost: %s", err)
         except Exception:
-            _LOGGER.exception("WyreStorm receive error")
+            if not self._closed:
+                _LOGGER.exception("WyreStorm receive error")
+        finally:
+            if not self._closed and self.reader is reader:
+                writer = self.writer
+                self.reader = None
+                self.writer = None
+                if writer is not None:
+                    writer.close()
+
+    async def _disconnect(self) -> None:
+        """Cancel the reader and close any existing socket."""
+        task = self._reader_task
+        self._reader_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        writer = self.writer
+        self.reader = None
+        self.writer = None
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, OSError):
+                pass
 
     async def _async_send(self, command: str) -> None:
-        """Send one CR-terminated command."""
-        if not self.writer or self.writer.is_closing():
-            await self.async_connect()
+        """Send one ASCII command terminated by CR (0x0D)."""
+        await self.async_connect()
+        assert self.writer is not None
 
         _LOGGER.debug("WyreStorm TX: %s", command)
-
-        self.writer.write(command.encode("ascii") + b"\r")
+        self.writer.write(command.encode("ascii") + b"\\r")
         await self.writer.drain()
 
     @staticmethod
     def _parse_mp(line: str) -> tuple[int, int] | None:
-        """Parse MP inX outY into (output, input)."""
+        """Parse 'MP inX outY' into (output, input)."""
         parts = line.split()
-
         if len(parts) != 3 or parts[0] != "MP":
             return None
 
         try:
-            input_num = int(parts[1][2:]) if parts[1].startswith("in") else 0
-            output_num = int(parts[2][3:]) if parts[2].startswith("out") else 0
+            if not parts[1].startswith("in") or not parts[2].startswith("out"):
+                return None
+            input_num = int(parts[1][2:])
+            output_num = int(parts[2][3:])
         except ValueError:
             return None
 
         if input_num not in INPUTS or output_num not in OUTPUTS:
             return None
-
         return output_num, input_num
 
-    async def async_get_routing(self) -> dict[int, int]:
-        """Query and return all four output mappings."""
-        async with self._command_lock:
-            await self.async_connect()
-
-            # Discard stale routing responses before requesting fresh state.
-            while not self._messages.empty():
-                self._messages.get_nowait()
-
-            await self._async_send("GET MP all")
-
-            routing: dict[int, int] = {}
-
+    def _discard_queued_messages(self) -> None:
+        """Discard unsolicited or stale messages before a new query."""
+        while not self._messages.empty():
             try:
-                while len(routing) < 4:
-                    line = await asyncio.wait_for(
-                        self._messages.get(),
-                        timeout=5,
-                    )
+                self._messages.get_nowait()
+            except asyncio.QueueEmpty:
+                break
 
-                    parsed = self._parse_mp(line)
+    async def _async_get_routing_locked(self) -> dict[int, int]:
+        """Query all outputs; caller must hold the command lock."""
+        await self.async_connect()
+        self._discard_queued_messages()
+        await self._async_send("GET MP all")
 
-                    if parsed:
-                        output_num, input_num = parsed
-                        routing[output_num] = input_num
+        routing: dict[int, int] = {}
+        deadline = asyncio.get_running_loop().time() + RESPONSE_TIMEOUT
 
+        while len(routing) < 4:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                line = await asyncio.wait_for(
+                    self._messages.get(),
+                    timeout=remaining,
+                )
             except asyncio.TimeoutError:
-                _LOGGER.warning(
-                    "Incomplete WyreStorm routing response: %s",
-                    routing,
-                )
+                break
 
-            if len(routing) != 4:
-                raise ConnectionError(
-                    f"Incomplete matrix status: {routing}"
-                )
+            parsed = self._parse_mp(line)
+            if parsed is not None:
+                output_num, input_num = parsed
+                routing[output_num] = input_num
 
-            return routing
+        if set(routing) != set(OUTPUTS):
+            raise ConnectionError(
+                f"Incomplete WyreStorm routing response: {routing}"
+            )
+
+        return routing
+
+    async def async_get_routing(self) -> dict[int, int]:
+        """Return the device-confirmed mapping for all four outputs."""
+        async with self._command_lock:
+            return await self._async_get_routing_locked()
 
     async def async_set_route(
         self, input_num: int, output_num: int
     ) -> dict[int, int]:
-        """Switch an output and verify the resulting routing."""
+        """Switch one output and query the resulting device state."""
         if input_num not in INPUTS:
             raise ValueError(f"Invalid input: {input_num}")
-
         if output_num not in OUTPUTS:
             raise ValueError(f"Invalid output: {output_num}")
 
         async with self._command_lock:
-            await self.async_connect()
-
-            command = f"SET SW in{input_num} out{output_num}"
-            await self._async_send(command)
-
-        # Confirm the actual routing rather than assuming success.
-        return await self.async_get_routing()
+            self._discard_queued_messages()
+            await self._async_send(
+                f"SET SW in{input_num} out{output_num}"
+            )
+            return await self._async_get_routing_locked()
 
     async def async_close(self) -> None:
-        """Close the persistent connection."""
+        """Close the persistent TCP connection."""
         self._closed = True
-
-        if self._reader_task:
-            self._reader_task.cancel()
-            try:
-                await self._reader_task
-            except asyncio.CancelledError:
-                pass
-            self._reader_task = None
-
-        if self.writer:
-            self.writer.close()
-            try:
-                await self.writer.wait_closed()
-            except (ConnectionError, OSError):
-                pass
-
-        self.reader = None
-        self.writer = None
+        await self._disconnect()
+        self._discard_queued_messages()
