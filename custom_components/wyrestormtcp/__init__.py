@@ -7,6 +7,7 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 
 from .client import WyreStormClient
 from .const import DOMAIN
@@ -36,10 +37,12 @@ async def async_setup_entry(
 
     try:
         await coordinator.async_config_entry_first_refresh()
-    except Exception:
+    except Exception as err:
         await client.async_close()
         hass.data[DOMAIN].pop(entry.entry_id, None)
-        raise
+        raise ConfigEntryNotReady(
+            f"Unable to connect to WyreStorm matrix at {entry.data['host']}: {err}"
+        ) from err
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
