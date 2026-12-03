@@ -1,4 +1,3 @@
-
 {
   "domain": "wyrestormtcp",
   "name": "WyreStorm HDMI Matrix",
@@ -10,5 +9,5 @@
   "issue_tracker": "https://github.com/jsartorisd127/homeassistant_wyrestorm/issues",
   "iot_class": "local_polling",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }
