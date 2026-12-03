@@ -47,15 +47,52 @@ class WyreStormClient:
         self._reader_task = asyncio.create_task(self._async_read_loop())
 
     async def _async_read_loop(self) -> None:
-        """Read CR-terminated response lines continuously."""
+        """Read response data in chunks and split on CR, LF, or CRLF.
+
+        Some WyreStorm firmware/TCP terminal combinations frame responses
+        differently. Reading only until CR can leave the receive buffer stuck
+        forever when the device uses LF.
+        """
         reader = self.reader
+        buffer = bytearray()
         try:
             while not self._closed and reader is not None:
-                data = await reader.readuntil(b"\r")
-                line = data.decode("ascii", errors="replace").strip()
-                if line:
-                    _LOGGER.debug("WyreStorm RX: %s", line)
-                    await self._messages.put(line)
+                chunk = await reader.read(1024)
+                if not chunk:
+                    raise ConnectionError("WyreStorm closed the TCP connection")
+
+                _LOGGER.debug("WyreStorm RX raw: %r (hex=%s)", chunk, chunk.hex(" "))
+                buffer.extend(chunk)
+
+                # Treat CR and LF as delimiters and tolerate CRLF as one
+                # terminator. Keep any incomplete trailing line for next read.
+                while True:
+                    positions = [
+                        pos for pos in (buffer.find(b"\\r"), buffer.find(b"\\n"))
+                        if pos >= 0
+                    ]
+                    if not positions:
+                        break
+                    split_at = min(positions)
+                    raw_line = bytes(buffer[:split_at])
+                    delimiter = buffer[split_at]
+                    del buffer[: split_at + 1]
+                    if delimiter == 13 and buffer[:1] == b"\\n":
+                        del buffer[:1]
+
+                    line = raw_line.decode("ascii", errors="replace").strip()
+                    if line:
+                        _LOGGER.debug("WyreStorm RX: %s", line)
+                        await self._messages.put(line)
+
+                # Prevent an indefinitely growing buffer if a device emits
+                # an unexpected unterminated response.
+                if len(buffer) > 8192:
+                    _LOGGER.warning(
+                        "Discarding oversized unterminated WyreStorm response: %r",
+                        bytes(buffer[:128]),
+                    )
+                    buffer.clear()
         except asyncio.CancelledError:
             raise
         except (asyncio.IncompleteReadError, ConnectionError, OSError) as err:
