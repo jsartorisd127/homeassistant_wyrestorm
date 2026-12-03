@@ -51,7 +51,7 @@ class WyreStormClient:
         reader = self.reader
         try:
             while not self._closed and reader is not None:
-                data = await reader.readuntil(b"\\r")
+                data = await reader.readuntil(b"\r")
                 line = data.decode("ascii", errors="replace").strip()
                 if line:
                     _LOGGER.debug("WyreStorm RX: %s", line)
@@ -99,7 +99,7 @@ class WyreStormClient:
         assert self.writer is not None
 
         _LOGGER.debug("WyreStorm TX: %s", command)
-        self.writer.write(command.encode("ascii") + b"\\r")
+        self.writer.write(command.encode("ascii") + b"\r")
         await self.writer.drain()
 
     @staticmethod
